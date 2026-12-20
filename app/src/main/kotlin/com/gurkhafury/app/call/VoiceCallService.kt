@@ -26,6 +26,7 @@ import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.RemoteAudioTrack
+import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import io.livekit.android.room.track.Track
 import io.livekit.android.room.track.VideoTrack
 import kotlinx.coroutines.*
@@ -148,7 +149,7 @@ class VoiceCallService : Service() {
     val r = room ?: return
     if (data == null) return
     scope.launch {
-      try { r.localParticipant.setScreenShareEnabled(true, data); refresh() }
+      try { r.localParticipant.setScreenShareEnabled(true, ScreenCaptureParams(data)); refresh() }
       catch (e: CancellationException) { throw e }
       catch (e: Throwable) { MutableState.value = state.value.copy(error = "Could not share your screen: ${e.message ?: "unknown error"}", isSharing = false) }
     }
