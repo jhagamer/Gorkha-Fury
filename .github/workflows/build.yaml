@@ -38,8 +38,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: '8.9' }
 
-      # Optional release signing. Add these repository secrets to sign with your own key:
-      # KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD. Without them the APK is debug-signed.
+      # Tagged releases must use the configured release key; non-release builds may use the debug key.
       - name: Prepare keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -47,16 +46,28 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # Use the release key only when every secret is present and actually opens the key; otherwise warn and fall back to the debug key.
+          set -euo pipefail
           JKS="$RUNNER_TEMP/release.jks"
+          RELEASE_REQUIRED=false
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then RELEASE_REQUIRED=true; fi
+          SIGNING_ERROR=""
+
           if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::warning::Signing secrets incomplete, using the debug key."
-          elif ! echo "$KEYSTORE_BASE64" | base64 -d > "$JKS" 2>/dev/null; then
-            echo "::warning::KEYSTORE_BASE64 is not valid Base64, using the debug key."
+            SIGNING_ERROR="Signing secrets are incomplete."
+          elif ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$JKS" 2>/dev/null; then
+            SIGNING_ERROR="KEYSTORE_BASE64 is not valid Base64."
           elif ! keytool -list -keystore "$JKS" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
-            echo "::warning::Keystore password or key alias is wrong, using the debug key."
+            SIGNING_ERROR="Keystore password or key alias is wrong."
           elif ! keytool -importkeystore -srckeystore "$JKS" -srcstorepass "$KEYSTORE_PASSWORD" -srcalias "$KEY_ALIAS" -srckeypass "$KEY_PASSWORD" -destkeystore "$RUNNER_TEMP/check.p12" -deststoretype PKCS12 -deststorepass checkcheck -destkeypass checkcheck >/dev/null 2>&1; then
-            echo "::warning::Key password is wrong, using the debug key."
+            SIGNING_ERROR="Key password is wrong."
+          fi
+
+          if [[ -n "$SIGNING_ERROR" ]]; then
+            if [[ "$RELEASE_REQUIRED" == true ]]; then
+              echo "::error::$SIGNING_ERROR Tagged releases require a valid release keystore; refusing to publish a debug-signed APK."
+              exit 1
+            fi
+            echo "::warning::$SIGNING_ERROR Using the debug key for this non-release build."
           else
             echo "KEYSTORE_FILE=$JKS" >> "$GITHUB_ENV"
             echo "Release signing key verified."

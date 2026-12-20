@@ -6,7 +6,7 @@ Backend: Supabase project `gurkha-fury` (REST, Storage, Realtime, edge functions
 ## Build
 - GitHub: push to `main`, run the "Build Android" workflow (`.github/workflows/build.yaml`). The APK is the `GurkhaFury-apk` artifact.
 - Tag `v1.0.0` to attach the APK to a GitHub Release.
-- Signing: add secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` (use your old key so the app updates in place).
+- Signing: add secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` using the key that signed the installed app. Tagged releases fail if the key is missing or invalid; debug signing is only allowed for non-release builds.
 - Local: `gradle :app:assembleDebug` (JDK 17, Android SDK 35, NDK 27, CMake 3.22).
 
 ## C++ core tests
@@ -27,12 +27,12 @@ Agent chat and "add players from an image" need a provider key in the Admin AI s
 - Animated background (Settings, Appearance) with mesh gradient, aurora shader (Android 13+), bokeh dust, glow and vignette.
 
 ## v10 notes
-- In-app updater (`data/Updater.kt`): checks GitHub Releases of jhagamer/Gorkha-Fury at start (every 6 h) and from Settings, App updates. Publish a release tagged like `v1.0.0` with the APK attached; the workflow builds it with version 1.0.0. Updates only install if every release is signed with the SAME key: add the KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD repository secrets.
+- In-app updater (`data/Updater.kt`): checks GitHub Releases of jhagamer/Gorkha-Fury at start (every 6 h) and from Settings, App updates. Publish a release tagged like `v1.0.0` with the APK attached; the workflow builds it with version 1.0.0. Updates only install if every release is signed with the SAME key. Tagged builds fail unless the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD` repository secrets correctly open the release key.
 - Coach panel is now the Hub: groups by game, group details (website button, players, role and hero/guns table), Strategy Ground web view with a draggable roster overlay. Players tab keeps the flat list.
 - Admin toolkit is a menu: Register / Remove, and URLs / Game (links stored in `game_urls`).
 
 ## v11 notes
-- Build fixes from the CI runs: `updateAmbient` (JVM clash with the generated setter), and release signing that falls back to the debug key unless every secret is present and the key opens.
+- Build fixes from the CI runs: `updateAmbient` (JVM clash with the generated setter). Tagged releases now fail rather than falling back to the debug key if the release keystore secrets are invalid.
 - Managers and coaches only see players assigned to them (or sharing a lineup or chat); starting a DM with another player is refused.
 - Lineups use slot `starter` / `sub` (the old `main` broke the check constraint). Group player picker lists only players of the group's game; the coach chart lists only the player's own games.
 - First-login hero / gun picker for players (Settings, My heroes / guns reopens it). Manager Kit: Schedule Manager (with Agent shortcut), Stats Editor, Hero / Gun / Essential list (Export blueprint first, then New).
