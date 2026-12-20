@@ -1,0 +1,121 @@
+name: Build Android
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  core-tests:
+    name: C++ core tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++17 -Wall -Wextra -O2 -fsanitize=address,undefined app/src/main/cpp/core.cpp app/src/main/cpp/tests/core_test.cpp -o core_test
+      - run: ./core_test
+
+  android:
+    name: Build APK
+    needs: core-tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+      - name: Install NDK and CMake
+        run: sdkmanager "ndk;27.0.12077973" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+
+      # Releases must use the configured release key; PR builds may use the debug key.
+      - name: Prepare keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          JKS="$RUNNER_TEMP/release.jks"
+          RELEASE_REQUIRED=false
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [[ "${GITHUB_REF}" == refs/heads/main ]] || [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]; then
+            RELEASE_REQUIRED=true
+          fi
+          SIGNING_ERROR=""
+
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            SIGNING_ERROR="Signing secrets are incomplete."
+          elif ! printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$JKS" 2>/dev/null; then
+            SIGNING_ERROR="KEYSTORE_BASE64 is not valid Base64."
+          elif ! keytool -list -keystore "$JKS" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            SIGNING_ERROR="Keystore password or key alias is wrong."
+          elif ! keytool -importkeystore -srckeystore "$JKS" -srcstorepass "$KEYSTORE_PASSWORD" -srcalias "$KEY_ALIAS" -srckeypass "$KEY_PASSWORD" -destkeystore "$RUNNER_TEMP/check.p12" -deststoretype PKCS12 -deststorepass checkcheck -destkeypass checkcheck >/dev/null 2>&1; then
+            SIGNING_ERROR="Key password is wrong."
+          fi
+
+          if [[ -n "$SIGNING_ERROR" ]]; then
+            if [[ "$RELEASE_REQUIRED" == true ]]; then
+              echo "::error::$SIGNING_ERROR Releases require a valid release keystore; refusing to publish a debug-signed APK."
+              exit 1
+            fi
+            echo "::warning::$SIGNING_ERROR Using the debug key for this non-release build."
+          else
+            echo "KEYSTORE_FILE=$JKS" >> "$GITHUB_ENV"
+            echo "Release signing key verified."
+          fi
+
+      - name: Prepare release metadata
+        id: release_metadata
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            NAME="${GITHUB_REF_NAME#v}"
+          elif [[ "${GITHUB_REF}" == refs/heads/main ]] || [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]; then
+            NAME="0.1.${{ github.run_number }}"
+            TAG="v${NAME}"
+          else
+            echo "No release metadata needed for pull request builds."
+            exit 0
+          fi
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "release_name=${NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Build release APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          NAME="0.1.${{ github.run_number }}"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            NAME="${GITHUB_REF_NAME#v}"
+          elif [[ "${GITHUB_EVENT_NAME}" == workflow_dispatch ]]; then
+            NAME="${{ steps.release_metadata.outputs.release_name }}"
+          fi
+          gradle :app:assembleRelease -PGF_VERSION_CODE=${{ github.run_number }} -PGF_VERSION_NAME="$NAME" --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GurkhaFury-apk
+          path: app/build/outputs/apk/release/*.apk
+
+      - name: Create or update GitHub release
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_metadata.outputs.release_tag }}
+          name: Gorkha Fury ${{ steps.release_metadata.outputs.release_name }}
+          generate_release_notes: true
+          files: app/build/outputs/apk/release/*.apk
